@@ -67,7 +67,8 @@ std::vector<L> Alloc(int64_t t0, int64_t du, uint64_t s, bool accept = true) {
   if (accept) {
     v = v + std::vector<L>{rrc(t0 + 10, du, "UL", "RRCSetupComplete"),
                            nas(t0 + 10, du, "UL", "RegistrationRequest", R"("reg_type":"initial","id_type":"SUCI")"),
-                           nas(t0 + 190, du, "DL", "RegistrationAccept", stmsi(s), 2)};
+                           nas(t0 + 190, du, "DL", "RegistrationAccept", stmsi(s), 2),
+                           nas(t0 + 200, du, "UL", "RegistrationComplete", "", 2)};  // 할당 확정 (14_ §3.2 — 12/03)
   } else {
     v = v + std::vector<L>{rrc(t0 + 10, du, "UL", "RRCSetupComplete", stmsi(s)), nas(t0 + 20, du, "UL", "ServiceRequest", stmsi(s), 1),
                            nas(t0 + 30, du, "DL", "ServiceAccept", "", 2)};
