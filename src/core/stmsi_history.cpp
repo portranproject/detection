@@ -106,9 +106,29 @@ void StmsiHistory::allocate(uint64_t s_tmsi, const UeState& s, int64_t t, Deadli
   dq.add(std::move(d));
 }
 
+// 할당 기억 지우기 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 해제 요청 뒤 AMF는 그 5G-GUTI 문맥을 지킬 의무가 없어(TS 24.501
+// §5.5.2.2.3) 같은 GUTI로 재등록하면 식별 요청이 정상으로 온다(21_ §5.1). 그래서 해제 요청을 받은 연결의 S-TMSI는 '이 망이 준
+// 식별자' 근거에서 뺀다. 48비트를 알면 그 값(연결의 마지막 값)만, Part1만 알면 하위 39비트가 같은 할당 모두(allocated_part1과
+// 같은 선형 탐색 — 해제 요청은 드물고 상한은 alloc_max). 만료 마감(alloc_due_)은 그대로 둔다 — 꺼낼 때 allocs_에 없거나 할당
+// 시각이 다르면(그 사이 다시 할당) on_deadline이 아무것도 지우지 않는다
+void StmsiHistory::forget(const UeState& s) {
+  auto drop = [&](std::map<uint64_t, Alloc>::iterator a) {
+    alloc_order_.erase(a->second.order);
+    return allocs_.erase(a);
+  };
+  if (s.s_tmsi) {
+    if (auto a = allocs_.find(*s.s_tmsi); a != allocs_.end()) drop(a);
+    return;
+  }
+  if (!s.s_tmsi_part1) return;
+  for (auto a = allocs_.begin(); a != allocs_.end();)
+    a = (a->first & kStmsiPart1Mask) == *s.s_tmsi_part1 ? drop(a) : std::next(a);
+}
+
 // 표 몫 마감 (14_ §3.2·§6.1 표):
 //  - tomb: 연결 레코드 보관이 끝났다 — 그 레코드가 아직 있고 같은 것(닫힌 시각)이면 지운다
-//  - alloc: 할당 기억 보관이 끝났다 — 그 S-TMSI의 마지막 할당이 이 마감의 할당과 같으면 지운다(다시 할당됐으면 그 마감이 지운다)
+//  - alloc: 할당 기억 보관이 끝났다 — 그 S-TMSI의 마지막 할당이 이 마감의 할당과 같으면 지운다(다시 할당됐으면 그 마감이 지운다,
+//    해제 요청으로 이미 지워졌으면 그대로 — 12/03 이슈 #122)
 bool StmsiHistory::on_deadline(const Deadline& d) {
   if (d.tag == kTombTag) {
     auto r = record_of_.find({d.key, d.uid});

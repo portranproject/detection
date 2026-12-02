@@ -23,7 +23,8 @@ bool has(const std::vector<std::string>& v, const char* s) { return std::find(v.
 
 // '이 망이 준 식별자로 등록했나' (21_ §5.3-1, 11/04 사용자 결정): 등록 요청이 5G-GUTI였고, RRC에서 본 S-TMSI(48비트 또는 Part1)나
 // 등록 요청 GUTI의 S-TMSI 가운데 하나라도 할당 기억에 있으면 그렇다. 중간자가 NAS의 GUTI만 모르는 값으로 바꾸면(#25) RRC 쪽은
-// 원래 값이 남고, AMF 재시작 뒤 정상 재등록은 둘 다 원래 값이다
+// 원래 값이 남고, AMF 재시작 뒤 정상 재등록은 둘 다 원래 값이다. 할당 기억은 해제 요청 때 지워지므로(14_ §3.2 — 12/03 이슈 #122)
+// 해제 뒤 같은 GUTI로 재등록한 정상 단말의 식별 요청은 여기서 걸리지 않는다
 bool known_guti(const UeState& b, const UeTable& t) {
   if (!b.id_type || *b.id_type != "5G-GUTI") return false;
   if (b.reg_s_tmsi && t.allocated(*b.reg_s_tmsi)) return true;

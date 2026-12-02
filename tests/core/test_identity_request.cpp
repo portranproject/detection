@@ -1,5 +1,6 @@
 // 4단계 룰 AN-02 식별 요청 증가 테스트 — 21_ §5.8 AN02-T1~T8 (T8 설정 범위는 test_config.cpp) + 11/04 결정(갈래 ①은 RRC 또는
-// NAS의 S-TMSI가 할당 기억에 있으면 — 공격 모양 AN02-T9). 합성 ue_evt·kpm2 줄로 한다(같은 시나리오의 재생 데이터는
+// NAS의 S-TMSI가 할당 기억에 있으면 — 공격 모양 AN02-T9) + 12/03 결정(해제 요청 뒤 같은 GUTI 재등록 — AN02-T10, 이슈 #122).
+// 합성 ue_evt·kpm2 줄로 한다(같은 시나리오의 재생 데이터는
 // tests/data/stage4_yellow/SAN02_* — tools/gen_stage4.py). 시각은 kT0 기준 ms. 등록 흐름 G: 연결 A가 SUCI로 등록해 RegistrationAccept
 // (f.s_tmsi S)를 받고 해제 → 연결 B(새 du_ue_id)가 5G-GUTI S로 등록(RRC에도 S). K(t) = t를 품은 창의 t_end_ms (21_ §1.1)
 #include "detect/engine.h"
@@ -308,6 +309,44 @@ TEST(IdentityRequest, T07AllocationExpired) {
   h.play(conn_a() + guti_head(62000, 2, kS, kS) + std::vector<L>{idreq(62096, 2)});
   h.tick_to(64000);
   EXPECT_TRUE(h.alerts.empty());
+}
+
+// AN02-T10 (21_ §5.8 — 12/03 이슈 #122, 사용자 결정): G에서 A가 할당받은 뒤 해제 요청 → B가 같은 GUTI로 등록 → IdentityRequest.
+// 해제 뒤 AMF는 문맥을 지킬 의무가 없어 정상이다(21_ §5.1) — 할당 기억이 지워져 갈래 ① 없음, 갈래 ② 수 1 → 경보 없음.
+// UL(단말 발신 switch_off)·DL(망 발신)·IDLE에서 다시 붙은 새 연결의 전원 끔 해제 요청(상용 단말 실측 모양) 셋 다.
+// n_idreq 1이면 갈래 ② RAISE의 UE 칸 known false로 '할당 기억에 없음'을 확인한다
+TEST(IdentityRequest, T10DeregistrationThenSameGuti) {
+  struct Case {
+    const char* name;
+    std::vector<L> dereg;
+  };
+  const std::vector<Case> cases = {
+      {"ul", {nas(1500, 1, "UL", "DeregistrationRequest", R"("switch_off":true)", 1)}},
+      {"dl", {nas(1500, 1, "DL", "DeregistrationRequest", "", 2)}},
+      // A는 2000에 해제됐고, IDLE에서 새 연결 C(du 3, RRC에 S)로 다시 붙어 전원 끔 해제 요청
+      {"idle",
+       std::vector<L>{rrc(3000, 3, "UL", "RRCSetupRequest", part1(kS)), rrc(3000, 3, "DL", "RRCSetup"),
+        rrc(3091, 3, "UL", "RRCSetupComplete", stmsi(kS)),
+        nas(3091, 3, "UL", "DeregistrationRequest", R"("switch_off":true)", 1)} +
+           release(3200, 3)},
+  };
+  for (const Case& c : cases) {
+    for (int64_t n : {5, 1}) {
+      IdentityRequestConfig cfg;
+      cfg.n_idreq = n;
+      Harness h(cfg);
+      h.play(conn_a() + c.dereg + guti_head(5000, 2, kS, kS) + std::vector<L>{idreq(5096, 2)});
+      h.tick_to(8000);
+      if (n == 5) {
+        EXPECT_TRUE(h.alerts.empty()) << c.name;
+        continue;
+      }
+      ASSERT_EQ(h.alerts.size(), 1u) << c.name;
+      EXPECT_EQ(h.alerts[0].branch, std::optional<std::string>("2")) << c.name;
+      ASSERT_EQ(h.alerts[0].ues.size(), 1u) << c.name;
+      EXPECT_EQ(h.alerts[0].ues[0].values.at("known"), false) << c.name;
+    }
+  }
 }
 
 // mid_join — 첫 줄이 IdentityRequest면 등록 요청을 못 봐 갈래 ①은 판정하지 않고 갈래 ②에만 센다(n_idreq 1이면 branch "2" RAISE)

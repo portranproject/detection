@@ -293,6 +293,9 @@ UeTable::Applied UeTable::apply(const UeEvt& e, int64_t seq, DeadlineQueue& dq) 
   update_ids(s, e);
   // 할당 기억 (14_ §3.2): 망이 RegistrationAccept로 준 5G-S-TMSI — '이 망이 준 식별자인가'(AN-02). 항목이 열려 있어도 넣는다
   if (e.s_tmsi && is(e, Proto::NAS, Dir::DL, "RegistrationAccept")) history_->allocate(*e.s_tmsi, s, e.t_ms, dq);
+  // 해제 뒤 할당 기억 지우기 (14_ §3.2·21_ §5.1 — 12/03 이슈 #122, 사용자 결정): 해제 요청(UL·DL)을 받은 연결의 S-TMSI는 AMF가
+  // 문맥을 지웠을 수 있어 '이 망이 준 식별자'(AN-02 갈래 ①·AN-08) 근거에서 뺀다. update_ids 뒤라 연결의 마지막 S-TMSI를 쓴다
+  if (e.proto == Proto::NAS && e.msg == "DeregistrationRequest") history_->forget(s);
   ++s.cnt[{e.proto, e.msg}];
   s.last = LastMsg{e.proto, e.dir, e.msg, e.t_ms, seq};
   s.t_last = std::max(s.t_last, e.t_ms);

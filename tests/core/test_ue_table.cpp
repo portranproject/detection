@@ -1,7 +1,8 @@
 // UE 상태표·마감 목록·2단계 분배 테스트 — 14_ §10 공통 테스트 U-T1~U-T29(U-T26·U-T27은 이슈 #44 유령 정리·보호 무리, U-T28은 이슈 #46 late_until, U-T29는 이슈 #48 진단),
 // 입력 침묵의 엔진 몫(이슈 #50 — 소켓 통합 시험 U-T31은 tests/integration).
 // U-T13(1단계 alert 형식 이전)은 이슈 #17에서 확인했고, U-T20(경보당 증거 UE 상한)은 UE 증거 이슈에서 한다.
-// S-TMSI 이력 표(14_ §3.2 — U-T1·U-T11의 기억 표 부분, U-T32~U-T35)는 11/04 이슈 #74, 레코드 rejected(U-T36)는 이슈 #80.
+// S-TMSI 이력 표(14_ §3.2 — U-T1·U-T11의 기억 표 부분, U-T32~U-T35)는 11/04 이슈 #74, 레코드 rejected(U-T36)는 이슈 #80,
+// 해제 요청 때 할당 기억 지우기(U-T37)는 12/03 이슈 #122.
 // 대기 표시가 필요한 시험은 15_ 룰의 대기 규칙(14_ §2.4·§6)을 그대로 따르는 테스트용 룰(WaitRule)로 한다
 #include "detect/engine.h"
 
@@ -1239,6 +1240,76 @@ TEST(UeTable, UT36RecordRejected) {
   ASSERT_EQ(c.size(), 1u);
   EXPECT_FALSE(c[0]->rejected);
   EXPECT_FALSE(c[0]->connected);
+}
+
+// U-T37 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 해제 요청(DeregistrationRequest UL·DL)을 받은 연결의 S-TMSI는 할당 기억에서
+// 지운다 — 48비트를 알면 그 값만, Part1만 알면 하위 39비트가 같은 할당 모두, 둘 다 모르면 그대로. 해제 뒤 재할당은 다시 넣고,
+// 첫 할당의 alloc_ms 마감은 재할당을 지우지 않는다. 연결 레코드는 건드리지 않는다
+TEST(UeTable, UT37DeregistrationForgetsAllocation) {
+  {  // UL — 할당받은 연결 안에서 해제 요청(연결의 S-TMSI = RegistrationAccept가 준 값)
+    Harness h;
+    connect(h, 0, 3);
+    connect(h, 0, 4);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(100, 4, "DL", "RegistrationAccept", stmsi(kS2), 2);  // 다른 UE의 할당 — 남아야 한다
+    ASSERT_TRUE(h.engine.ue_table().allocated(kS));
+    h.nas(500, 3, "UL", "DeregistrationRequest", R"("switch_off":true)", 1);
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_FALSE(h.engine.ue_table().allocated_part1(kS & kPart1Mask));
+    EXPECT_EQ(h.engine.ue_table().allocated(kS2), kT0 + 100);
+    EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
+    h.f1ap(600, 3, "UL", "UEContextReleaseComplete");
+    EXPECT_EQ(h.engine.ue_table().history(kS, 0).size(), 1u);  // 연결 레코드는 그대로
+  }
+  {  // DL(망 발신) — IDLE에서 다시 붙은 새 연결(RRC가 낸 48비트)에서
+    Harness h;
+    connect(h, 0, 3);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.f1ap(200, 3, "UL", "UEContextReleaseComplete");
+    h.rrc(1000, 5, "UL", "RRCSetupRequest", part1(kS));
+    h.rrc(1010, 5, "UL", "RRCSetupComplete", stmsi(kS));
+    h.nas(1020, 5, "DL", "DeregistrationRequest", "", 2);
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+  }
+  {  // Part1만 아는 연결 — 하위 39비트가 같은 할당 모두
+    Harness h;
+    const uint64_t s_other_part2 = kS ^ (uint64_t{1} << 40);  // 하위 39비트가 kS와 같고 Part2만 다름
+    for (int64_t du : {3, 4, 6}) connect(h, 0, du);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(100, 4, "DL", "RegistrationAccept", stmsi(s_other_part2), 2);
+    h.nas(100, 6, "DL", "RegistrationAccept", stmsi(kS2), 2);
+    h.rrc(1000, 5, "UL", "RRCSetupRequest", part1(kS));
+    h.nas(1010, 5, "UL", "DeregistrationRequest", R"("switch_off":true)", 1);
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_FALSE(h.engine.ue_table().allocated(s_other_part2));
+    EXPECT_TRUE(h.engine.ue_table().allocated(kS2));
+  }
+  {  // 해제 뒤 재할당 — 다시 있음, 첫 할당의 alloc_ms 마감은 재할당을 지우지 않음
+    UeTableConfig cfg;
+    cfg.alloc_ms = 60000;
+    Harness h(cfg);
+    connect(h, 0, 3);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(500, 3, "UL", "DeregistrationRequest", R"("switch_off":false)", 1);
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    h.f1ap(600, 3, "UL", "UEContextReleaseComplete");
+    h.rrc(20000, 7, "UL", "RRCSetupRequest");
+    h.nas(20100, 7, "DL", "RegistrationAccept", stmsi(kS), 2);
+    EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20100);
+    h.tick_to(60200);  // 첫 할당 + 60 s — 지워진 할당의 마감이 와도 재할당은 그대로
+    EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20100);
+    EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
+    h.tick_to(80200);  // 재할당 + 60 s
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+  }
+  {  // S-TMSI를 모르는 연결(SUCI 등록 중 해제 요청) — 다른 할당 그대로
+    Harness h;
+    connect(h, 0, 3);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.rrc(1000, 5, "UL", "RRCSetupRequest", R"("ue_identity":{"type":"randomValue"})");
+    h.nas(1010, 5, "UL", "DeregistrationRequest", R"("switch_off":true)", 0);
+    EXPECT_TRUE(h.engine.ue_table().allocated(kS));
+  }
 }
 
 // 14_ §5.3 FAILED 행 (11/05 Q-70 해결, 이슈 #94): SecurityModeFailure 뒤 CU가 다시 보낸 RRC SecurityModeCommand는 FAILED → CMD(rrc_alg

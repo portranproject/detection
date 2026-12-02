@@ -1,7 +1,8 @@
 #pragma once
 // S-TMSI 이력 표 (14_ §3.2 — 연결 레코드·할당 기억, 11/03 확인 지점 ⑤ 사용자 확정, 11/04 M9 이슈 #74). UE 상태표(ue_table)에서
 // 파일만 분리했다 (11/05 26_ R5, 이슈 #98) — 상태표가 항목을 닫을 때 레코드를 넣고(record), RegistrationAccept 때 할당을 적으며
-// (allocate), 표 몫 마감(tomb·alloc)으로 지운다. 4단계 룰(AN-02·AN-04·AN-07·AN-08)은 UeTable의 history()·allocated()로 읽기만
+// (allocate), 해제 요청 때 할당을 지우고(forget — 12/03 이슈 #122), 표 몫 마감(tomb·alloc)으로 지운다. 4단계 룰(AN-02·AN-04·
+// AN-07·AN-08)은 UeTable의 history()·allocated()로 읽기만
 // 한다 — 공개 API는 UeTable이 그대로 내주므로 룰·테스트는 이 헤더를 모른다
 
 #include "detect/ue_table.h"
@@ -32,6 +33,9 @@ class StmsiHistory {
   void record(const UeState& last, std::optional<uint64_t> part1, CloseReason reason, int64_t t, DeadlineQueue& dq);
   // 할당 기억 (14_ §3.2): RegistrationAccept의 f.s_tmsi → 마지막 할당 시각·셀. t + alloc_ms에 표 몫 마감 alloc으로 지운다
   void allocate(uint64_t s_tmsi, const UeState& s, int64_t t, DeadlineQueue& dq);
+  // 할당 기억 지우기 (14_ §3.2 — 12/03 이슈 #122): 해제 요청을 받은 연결 s의 S-TMSI. 48비트를 알면 그 값, Part1만 알면 하위
+  // 39비트가 같은 할당 모두, 둘 다 모르면 아무것도 지우지 않는다. 만료 마감은 그대로 둔다(꺼낼 때 할당 시각이 맞지 않으면 넘어감)
+  void forget(const UeState& s);
   // 표 몫 마감 (14_ §6.1 표): tomb·alloc이면 처리하고 true, 아니면 false(상태표의 다른 마감)
   bool on_deadline(const Deadline& d);
   void clear();  // 새 hello·session_reset (14_ §3.2 — du_reset은 비우지 않는다)
