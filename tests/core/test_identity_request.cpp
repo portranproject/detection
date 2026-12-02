@@ -1,5 +1,6 @@
 // 4단계 룰 AN-02 식별 요청 증가 테스트 — 21_ §5.8 AN02-T1~T8 (T8 설정 범위는 test_config.cpp) + 11/04 결정(갈래 ①은 RRC 또는
-// NAS의 S-TMSI가 할당 기억에 있으면 — 공격 모양 AN02-T9) + 12/03 결정(해제 요청 뒤 같은 GUTI 재등록 — AN02-T10, 이슈 #122).
+// NAS의 S-TMSI가 할당 기억에 있으면 — 공격 모양 AN02-T9) + 12/03 결정(해제 요청 뒤 같은 GUTI 재등록 — AN02-T10, 할당은
+// Accept 뒤 Complete까지 간 것만 — AN02-T11, 이슈 #122).
 // 합성 ue_evt·kpm2 줄로 한다(같은 시나리오의 재생 데이터는
 // tests/data/stage4_yellow/SAN02_* — tools/gen_stage4.py). 시각은 kT0 기준 ms. 등록 흐름 G: 연결 A가 SUCI로 등록해 RegistrationAccept
 // (f.s_tmsi S)를 받고 해제 → 연결 B(새 du_ue_id)가 5G-GUTI S로 등록(RRC에도 S). K(t) = t를 품은 창의 t_end_ms (21_ §1.1)
@@ -346,6 +347,30 @@ TEST(IdentityRequest, T10DeregistrationThenSameGuti) {
       ASSERT_EQ(h.alerts[0].ues.size(), 1u) << c.name;
       EXPECT_EQ(h.alerts[0].ues[0].values.at("known"), false) << c.name;
     }
+  }
+}
+
+// AN02-T11 (21_ §5.8 — 12/03 이슈 #122, 사용자 결정): G에서 A가 RegistrationAccept(S)만 받고 RegistrationComplete 없이 해제 →
+// B가 같은 GUTI로 등록 → IdentityRequest. 할당 기억은 받음만(확정 없음)이라 갈래 ① 없음 — AMF는 Complete를 받아야 그 GUTI를 유효로
+// 본다(TS 24.501 §5.5.1.2.4). 갈래 ② 수 1 → 경보 없음, n_idreq 1이면 갈래 ② RAISE의 UE 칸 known false
+TEST(IdentityRequest, T11AcceptWithoutComplete) {
+  std::vector<L> a = conn_a();
+  a.erase(std::remove_if(a.begin(), a.end(), [](const L& l) { return l.msg == "RegistrationComplete"; }), a.end());
+  for (int64_t n : {5, 1}) {
+    IdentityRequestConfig cfg;
+    cfg.n_idreq = n;
+    Harness h(cfg);
+    h.play(a + guti_head(5000, 2, kS, kS) + std::vector<L>{idreq(5096, 2)});
+    h.tick_to(8000);
+    EXPECT_TRUE(h.engine.ue_table().alloc_accepted(kS));
+    if (n == 5) {
+      EXPECT_TRUE(h.alerts.empty());
+      continue;
+    }
+    ASSERT_EQ(h.alerts.size(), 1u);
+    EXPECT_EQ(h.alerts[0].branch, std::optional<std::string>("2"));
+    ASSERT_EQ(h.alerts[0].ues.size(), 1u);
+    EXPECT_EQ(h.alerts[0].ues[0].values.at("known"), false);
   }
 }
 

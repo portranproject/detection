@@ -98,6 +98,9 @@ struct UeState {
   // GUTI만 바꾸면(#25) RRC 쪽은 원래 값이 남으므로 둘을 따로 둔다
   std::optional<uint64_t> rrc_s_tmsi;  // RRCSetupComplete의 48비트(또는 Part1 + Part2)
   std::optional<uint64_t> reg_s_tmsi;  // 마지막 RegistrationRequest의 f.s_tmsi (5G-GUTI의 5G-S-TMSI)
+  // 이 연결의 마지막 RegistrationAccept가 준 S-TMSI — 같은 연결의 RegistrationComplete(UL)가 오면 할당 기억에서 확정하고
+  // 비운다. 해제 요청이 오면 확정하지 않고 비운다 (14_ §3.2 받음·확정 — 12/03 이슈 #122)
+  std::optional<uint64_t> alloc_pending;
   // 4단계가 쓰는 값 (14_ §2.2, 11/03) — 닫힐 때 이력 표 레코드로 옮긴다. 판정에는 룰이 쓴다(AN-04·AN-08)
   std::optional<std::string> est_cause;      // RRCSetupRequest의 f.est_cause
   std::optional<std::string> reg_type;       // 마지막 RegistrationRequest의 f.reg_type
@@ -222,10 +225,13 @@ class UeTable {
 
   // S-TMSI 이력 표 읽기 (14_ §3.2) — 룰은 읽기만 한다. history·history_part1: t_end ≥ since인 연결 레코드를 t_end 순으로
   // (같으면 넣은 순서). Part1 색인에는 48비트를 아는 레코드(그 하위 39비트)와 Part1만 아는 레코드가 함께 있다(§3.1과 같음).
-  // allocated: 이 망이 RegistrationAccept로 그 S-TMSI를 준 마지막 시각 — 없으면 nullopt. 구현은 StmsiHistory(stmsi_history.*, R5)
+  // allocated: 이 망이 RegistrationAccept로 그 S-TMSI를 준 마지막 시각 — 없으면 nullopt. 구현은 StmsiHistory(stmsi_history.*, R5).
+  // (12/03 이슈 #122) allocated·allocated_part1은 확정된 할당(Accept 뒤 같은 연결의 RegistrationComplete)만 — 룰은 이것만 읽는다.
+  // alloc_accepted는 받음 기록(확정과 상관없이 Accept 시각, 판정에 쓰지 않음)
   std::vector<const ConnRecord*> history(uint64_t s_tmsi, int64_t since) const;
   std::vector<const ConnRecord*> history_part1(uint64_t part1, int64_t since) const;
   std::optional<int64_t> allocated(uint64_t s_tmsi) const;
+  std::optional<int64_t> alloc_accepted(uint64_t s_tmsi) const;
   // Part1(하위 39비트)만 아는 연결용 — 하위 39비트가 같은 할당 가운데 가장 최근 시각. 식별 요청 줄에서만 불려 선형으로 찾는다
   std::optional<int64_t> allocated_part1(uint64_t part1) const;
   std::size_t history_size() const;

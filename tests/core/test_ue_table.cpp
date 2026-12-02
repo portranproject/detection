@@ -2,7 +2,7 @@
 // 입력 침묵의 엔진 몫(이슈 #50 — 소켓 통합 시험 U-T31은 tests/integration).
 // U-T13(1단계 alert 형식 이전)은 이슈 #17에서 확인했고, U-T20(경보당 증거 UE 상한)은 UE 증거 이슈에서 한다.
 // S-TMSI 이력 표(14_ §3.2 — U-T1·U-T11의 기억 표 부분, U-T32~U-T35)는 11/04 이슈 #74, 레코드 rejected(U-T36)는 이슈 #80,
-// 해제 요청 때 할당 기억 지우기(U-T37)는 12/03 이슈 #122.
+// 해제 요청 때 할당 확정 풀기(U-T37)·받음과 확정(U-T33 수정·U-T38)은 12/03 이슈 #122.
 // 대기 표시가 필요한 시험은 15_ 룰의 대기 규칙(14_ §2.4·§6)을 그대로 따르는 테스트용 룰(WaitRule)로 한다
 #include "detect/engine.h"
 
@@ -1111,23 +1111,35 @@ TEST(UeTable, UT32HistoryRecords) {
   EXPECT_EQ(h.engine.ue_table().history_size(), 2u);
 }
 
-// U-T33 (14_ §3.2): 할당 기억 — RegistrationAccept f.s_tmsi 뒤 allocated(s) = 할당 시각 / 같은 값 재할당이면 시각 갱신(앞 마감은
-// 지우지 않음) / alloc_ms 뒤 없음. 항목이 열려 있어도 넣는다
+// U-T33 (14_ §3.2): 할당 기억 — RegistrationAccept f.s_tmsi 뒤 받음(alloc_accepted)만, 같은 연결의 RegistrationComplete 뒤
+// 확정(allocated = Accept 시각 — 12/03 이슈 #122) / 같은 값 다시 Accept면 받음으로 돌아가고 시각 갱신, 그 Complete로 다시 확정
+// (앞 마감은 지우지 않음) / alloc_ms 뒤 둘 다 없음. 항목이 열려 있어도 넣는다
 TEST(UeTable, UT33AllocationMemory) {
   UeTableConfig cfg;
   cfg.alloc_ms = 60000;
   Harness h(cfg);
   h.rrc(0, 3, "UL", "RRCSetupRequest");
   h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
-  EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 100);
+  EXPECT_FALSE(h.engine.ue_table().allocated(kS));  // 받음만 — 룰은 읽지 못한다
+  EXPECT_FALSE(h.engine.ue_table().allocated_part1(kS & kPart1Mask));
+  EXPECT_EQ(h.engine.ue_table().alloc_accepted(kS), kT0 + 100);
+  EXPECT_TRUE(h.ue_state(3)->alloc_pending);
+  h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
+  EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 100);  // 확정 — 시각은 Accept 시각
+  EXPECT_EQ(h.engine.ue_table().allocated_part1(kS & kPart1Mask), kT0 + 100);
+  EXPECT_FALSE(h.ue_state(3)->alloc_pending);
   EXPECT_TRUE(h.ue_state(3));
-  h.nas(20000, 3, "DL", "RegistrationAccept", stmsi(kS), 2);  // 재할당
+  h.nas(20000, 3, "DL", "RegistrationAccept", stmsi(kS), 2);  // 재할당 — 다시 받음
+  EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+  EXPECT_EQ(h.engine.ue_table().alloc_accepted(kS), kT0 + 20000);
+  h.nas(20300, 3, "UL", "RegistrationComplete", "", 2);
   EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20000);
   EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
   h.tick_to(60200);  // 첫 할당 + 60 s — 그 마감은 다시 할당됐으므로 지우지 않는다
   EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20000);
   h.tick_to(80100);  // 재할당 + 60 s
   EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+  EXPECT_FALSE(h.engine.ue_table().alloc_accepted(kS));
   EXPECT_EQ(h.engine.ue_table().alloc_size(), 0u);
 }
 
@@ -1156,6 +1168,7 @@ TEST(UeTable, UT34ExpiryAndCaps) {
       const uint64_t s = kS + static_cast<uint64_t>(i);
       h.rrc(i * 10, 100 + i, "UL", "RRCSetupRequest", part1(s));
       h.nas(i * 10, 100 + i, "DL", "RegistrationAccept", stmsi(s), 2);
+      h.nas(i * 10 + 2, 100 + i, "UL", "RegistrationComplete", "", 2);
       h.f1ap(i * 10 + 5, 100 + i, "UL", "UEContextReleaseComplete");
     }
     EXPECT_EQ(h.engine.ue_table().history_size(), 100u);
@@ -1170,6 +1183,7 @@ TEST(UeTable, UT34ExpiryAndCaps) {
     h.rrc(0, 3, "UL", "RRCSetupRequest", part1(kS));
     h.rrc(0, 3, "UL", "RRCSetupComplete", stmsi(kS));
     h.nas(10, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(15, 3, "UL", "RegistrationComplete", "", 2);
     h.rrc(20, 4, "UL", "RRCSetupRequest", part1(kS2));
     h.f1ap(30, 4, "UL", "UEContextReleaseComplete");
     h.f1(300, "F1SetupRequest", "[1]");  // du_reset — 열린 3도 레코드로, 지난 레코드·할당 기억은 그대로
@@ -1242,9 +1256,9 @@ TEST(UeTable, UT36RecordRejected) {
   EXPECT_FALSE(c[0]->connected);
 }
 
-// U-T37 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 해제 요청(DeregistrationRequest UL·DL)을 받은 연결의 S-TMSI는 할당 기억에서
-// 지운다 — 48비트를 알면 그 값만, Part1만 알면 하위 39비트가 같은 할당 모두, 둘 다 모르면 그대로. 해제 뒤 재할당은 다시 넣고,
-// 첫 할당의 alloc_ms 마감은 재할당을 지우지 않는다. 연결 레코드는 건드리지 않는다
+// U-T37 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 해제 요청(DeregistrationRequest UL·DL)을 받은 연결의 S-TMSI는 할당 기억의
+// 확정을 푼다(받음 기록은 남김) — 48비트를 알면 그 값만, Part1만 알면 하위 39비트가 같은 칸 모두, 둘 다 모르면 그대로. 해제 뒤
+// 다시 Accept·Complete면 다시 확정되고, 첫 할당의 alloc_ms 마감은 새 칸을 지우지 않는다. 연결 레코드는 건드리지 않는다
 TEST(UeTable, UT37DeregistrationForgetsAllocation) {
   {  // UL — 할당받은 연결 안에서 해제 요청(연결의 S-TMSI = RegistrationAccept가 준 값)
     Harness h;
@@ -1252,12 +1266,15 @@ TEST(UeTable, UT37DeregistrationForgetsAllocation) {
     connect(h, 0, 4);
     h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
     h.nas(100, 4, "DL", "RegistrationAccept", stmsi(kS2), 2);  // 다른 UE의 할당 — 남아야 한다
+    h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
+    h.nas(400, 4, "UL", "RegistrationComplete", "", 2);
     ASSERT_TRUE(h.engine.ue_table().allocated(kS));
     h.nas(500, 3, "UL", "DeregistrationRequest", R"("switch_off":true)", 1);
     EXPECT_FALSE(h.engine.ue_table().allocated(kS));
     EXPECT_FALSE(h.engine.ue_table().allocated_part1(kS & kPart1Mask));
+    EXPECT_EQ(h.engine.ue_table().alloc_accepted(kS), kT0 + 100);  // 받음 기록은 남는다
     EXPECT_EQ(h.engine.ue_table().allocated(kS2), kT0 + 100);
-    EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
+    EXPECT_EQ(h.engine.ue_table().alloc_size(), 2u);
     h.f1ap(600, 3, "UL", "UEContextReleaseComplete");
     EXPECT_EQ(h.engine.ue_table().history(kS, 0).size(), 1u);  // 연결 레코드는 그대로
   }
@@ -1265,50 +1282,92 @@ TEST(UeTable, UT37DeregistrationForgetsAllocation) {
     Harness h;
     connect(h, 0, 3);
     h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
-    h.f1ap(200, 3, "UL", "UEContextReleaseComplete");
+    h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
+    h.f1ap(500, 3, "UL", "UEContextReleaseComplete");
     h.rrc(1000, 5, "UL", "RRCSetupRequest", part1(kS));
     h.rrc(1010, 5, "UL", "RRCSetupComplete", stmsi(kS));
     h.nas(1020, 5, "DL", "DeregistrationRequest", "", 2);
     EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_TRUE(h.engine.ue_table().alloc_accepted(kS));
   }
-  {  // Part1만 아는 연결 — 하위 39비트가 같은 할당 모두
+  {  // Part1만 아는 연결 — 하위 39비트가 같은 칸 모두
     Harness h;
     const uint64_t s_other_part2 = kS ^ (uint64_t{1} << 40);  // 하위 39비트가 kS와 같고 Part2만 다름
-    for (int64_t du : {3, 4, 6}) connect(h, 0, du);
-    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
-    h.nas(100, 4, "DL", "RegistrationAccept", stmsi(s_other_part2), 2);
-    h.nas(100, 6, "DL", "RegistrationAccept", stmsi(kS2), 2);
+    const std::vector<std::pair<int64_t, uint64_t>> ues = {{3, kS}, {4, s_other_part2}, {6, kS2}};
+    for (const auto& [du, s] : ues) {
+      connect(h, 0, du);
+      h.nas(100, du, "DL", "RegistrationAccept", stmsi(s), 2);
+      h.nas(400, du, "UL", "RegistrationComplete", "", 2);
+    }
     h.rrc(1000, 5, "UL", "RRCSetupRequest", part1(kS));
     h.nas(1010, 5, "UL", "DeregistrationRequest", R"("switch_off":true)", 1);
     EXPECT_FALSE(h.engine.ue_table().allocated(kS));
     EXPECT_FALSE(h.engine.ue_table().allocated(s_other_part2));
     EXPECT_TRUE(h.engine.ue_table().allocated(kS2));
+    EXPECT_TRUE(h.engine.ue_table().alloc_accepted(s_other_part2));
   }
-  {  // 해제 뒤 재할당 — 다시 있음, 첫 할당의 alloc_ms 마감은 재할당을 지우지 않음
+  {  // 해제 뒤 다시 Accept·Complete — 다시 확정, 첫 할당의 alloc_ms 마감은 새 칸을 지우지 않음
     UeTableConfig cfg;
     cfg.alloc_ms = 60000;
     Harness h(cfg);
     connect(h, 0, 3);
     h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
     h.nas(500, 3, "UL", "DeregistrationRequest", R"("switch_off":false)", 1);
     EXPECT_FALSE(h.engine.ue_table().allocated(kS));
     h.f1ap(600, 3, "UL", "UEContextReleaseComplete");
     h.rrc(20000, 7, "UL", "RRCSetupRequest");
     h.nas(20100, 7, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(20400, 7, "UL", "RegistrationComplete", "", 2);
     EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20100);
-    h.tick_to(60200);  // 첫 할당 + 60 s — 지워진 할당의 마감이 와도 재할당은 그대로
+    h.tick_to(60200);  // 첫 할당 + 60 s — 다시 할당된 칸은 그대로
     EXPECT_EQ(h.engine.ue_table().allocated(kS), kT0 + 20100);
     EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
     h.tick_to(80200);  // 재할당 + 60 s
     EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_FALSE(h.engine.ue_table().alloc_accepted(kS));
   }
-  {  // S-TMSI를 모르는 연결(SUCI 등록 중 해제 요청) — 다른 할당 그대로
+  {  // S-TMSI를 모르는 연결(SUCI 등록 중 해제 요청) — 다른 칸 그대로
     Harness h;
     connect(h, 0, 3);
     h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
     h.rrc(1000, 5, "UL", "RRCSetupRequest", R"("ue_identity":{"type":"randomValue"})");
     h.nas(1010, 5, "UL", "DeregistrationRequest", R"("switch_off":true)", 0);
     EXPECT_TRUE(h.engine.ue_table().allocated(kS));
+  }
+}
+
+// U-T38 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 확정은 Accept를 받은 그 연결의 RegistrationComplete로만 — 다른 연결의 Complete /
+// Accept 없이 Complete / Complete 없이 닫힘(받음만, 만료까지) / Accept 뒤 Complete 전에 해제 요청이 오면 그 뒤 Complete도 확정하지 않음
+TEST(UeTable, UT38ConfirmOnlyBySameConnectionComplete) {
+  {
+    UeTableConfig cfg;
+    cfg.alloc_ms = 60000;
+    Harness h(cfg);
+    connect(h, 0, 3);
+    connect(h, 0, 4);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(400, 4, "UL", "RegistrationComplete", "", 2);  // 다른 연결
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    h.nas(410, 4, "UL", "RegistrationComplete", "", 2);  // Accept 없는 연결의 Complete — 아무것도 하지 않음
+    EXPECT_EQ(h.engine.ue_table().alloc_size(), 1u);
+    h.f1ap(1000, 3, "UL", "UEContextReleaseComplete");  // Complete 없이 닫힘 — 받음만 남는다
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_EQ(h.engine.ue_table().alloc_accepted(kS), kT0 + 100);
+    h.tick_to(60100);  // Accept + 60 s — 받음 기록도 지운다
+    EXPECT_FALSE(h.engine.ue_table().alloc_accepted(kS));
+    EXPECT_EQ(h.engine.ue_table().alloc_size(), 0u);
+  }
+  {
+    Harness h;
+    connect(h, 0, 3);
+    h.nas(100, 3, "DL", "RegistrationAccept", stmsi(kS), 2);
+    h.nas(200, 3, "UL", "DeregistrationRequest", R"("switch_off":true)", 1);  // Complete 전 해제 요청
+    EXPECT_FALSE(h.ue_state(3)->alloc_pending);
+    h.nas(400, 3, "UL", "RegistrationComplete", "", 2);
+    EXPECT_FALSE(h.engine.ue_table().allocated(kS));
+    EXPECT_TRUE(h.engine.ue_table().alloc_accepted(kS));
   }
 }
 
