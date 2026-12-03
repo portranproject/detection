@@ -291,8 +291,22 @@ UeTable::Applied UeTable::apply(const UeEvt& e, int64_t seq, DeadlineQueue& dq) 
   }
   transition(s, e);
   update_ids(s, e);
-  // 할당 기억 (14_ §3.2): 망이 RegistrationAccept로 준 5G-S-TMSI — '이 망이 준 식별자인가'(AN-02). 항목이 열려 있어도 넣는다
-  if (e.s_tmsi && is(e, Proto::NAS, Dir::DL, "RegistrationAccept")) history_->allocate(*e.s_tmsi, s, e.t_ms, dq);
+  // 할당 기억 (14_ §3.2): 망이 RegistrationAccept로 준 5G-S-TMSI — '이 망이 준 식별자인가'(AN-02). 항목이 열려 있어도 넣는다.
+  // (12/03 이슈 #122 — 사용자 결정) Accept는 받음으로만 넣고 같은 연결의 RegistrationComplete(UL)가 오면 확정한다 — 위협 탐지
+  // (AN-02 갈래 ①·AN-08)는 확정만 읽는다. AMF는 Complete를 받아야 그 5G-GUTI를 유효로 본다(TS 24.501 §5.5.1.2.4)
+  if (e.s_tmsi && is(e, Proto::NAS, Dir::DL, "RegistrationAccept")) {
+    history_->allocate(*e.s_tmsi, s, e.t_ms, dq);
+    s.alloc_pending = e.s_tmsi;
+  } else if (is(e, Proto::NAS, Dir::UL, "RegistrationComplete") && s.alloc_pending) {
+    history_->confirm(*s.alloc_pending);
+    s.alloc_pending.reset();
+  } else if (e.proto == Proto::NAS && e.msg == "DeregistrationRequest") {
+    // 해제 요청 (14_ §3.2·21_ §5.1 — 12/03 이슈 #122, 사용자 결정): 해제 요청(UL·DL)을 받은 연결의 S-TMSI는 AMF가 문맥을
+    // 지웠을 수 있어 확정을 푼다(받음 기록은 남김). Complete를 기다리던 Accept도 확정하지 않는다. update_ids 뒤라 연결의 마지막
+    // S-TMSI를 쓴다
+    history_->forget(s);
+    s.alloc_pending.reset();
+  }
   ++s.cnt[{e.proto, e.msg}];
   s.last = LastMsg{e.proto, e.dir, e.msg, e.t_ms, seq};
   s.t_last = std::max(s.t_last, e.t_ms);
@@ -500,6 +514,7 @@ std::vector<const ConnRecord*> UeTable::history_part1(uint64_t part1, int64_t si
   return history_->history_part1(part1, since);
 }
 std::optional<int64_t> UeTable::allocated(uint64_t s_tmsi) const { return history_->allocated(s_tmsi); }
+std::optional<int64_t> UeTable::alloc_accepted(uint64_t s_tmsi) const { return history_->accepted(s_tmsi); }
 std::optional<int64_t> UeTable::allocated_part1(uint64_t part1) const { return history_->allocated_part1(part1); }
 std::size_t UeTable::history_size() const { return history_->history_size(); }
 std::size_t UeTable::alloc_size() const { return history_->alloc_size(); }

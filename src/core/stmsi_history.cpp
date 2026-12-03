@@ -84,11 +84,14 @@ void StmsiHistory::erase_record(uint64_t order) {
 
 // 할당 기억 (14_ §3.2): RegistrationAccept의 f.s_tmsi → 마지막 할당 시각·셀. 같은 값이 다시 할당되면 시각만 갱신한다.
 // 할당 시각 + alloc_ms에 표 몫 마감 alloc으로 지우고(그 사이 다시 할당됐으면 그 마감이 지운다), alloc_max를 넘으면 가장 오래 전에
-// 할당된 것부터 버린다. NAS 암호 망에서는 RegistrationAccept가 보이지 않아 비어 있다(§11)
+// 할당된 것부터 버린다. NAS 암호 망에서는 RegistrationAccept가 보이지 않아 비어 있다(§11).
+// (12/03 이슈 #122 — 사용자 결정) Accept는 '받음'으로만 넣는다 — 위협 탐지에 쓰는 '확정'은 같은 연결의 RegistrationComplete
+// 때(confirm). AMF는 Complete를 받아야 그 5G-GUTI를 유효로 보기 때문이다(TS 24.501 §5.5.1.2.4). 같은 값이 다시 Accept되면
+// 확정을 풀고 다시 그 연결의 Complete를 기다린다
 void StmsiHistory::allocate(uint64_t s_tmsi, const UeState& s, int64_t t, DeadlineQueue& dq) {
   if (auto old = allocs_.find(s_tmsi); old != allocs_.end()) alloc_order_.erase(old->second.order);
   const uint64_t order = next_alloc_++;
-  allocs_[s_tmsi] = Alloc{t, s.key.cell_id, order};
+  allocs_[s_tmsi] = Alloc{t, s.key.cell_id, order, false};
   alloc_order_[order] = s_tmsi;
   while (allocs_.size() > alloc_max_) {
     auto oldest = alloc_order_.begin();
@@ -106,9 +109,31 @@ void StmsiHistory::allocate(uint64_t s_tmsi, const UeState& s, int64_t t, Deadli
   dq.add(std::move(d));
 }
 
+// 할당 확정 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 같은 연결의 UL RegistrationComplete가 그 연결의 마지막 Accept가 준
+// S-TMSI를 확정한다 — 단말이 GUTI를 받았다고 알렸고 AMF도 이때 그 GUTI를 유효로 본다. 칸이 없으면(상한·만료로 버려짐) 넘어간다
+void StmsiHistory::confirm(uint64_t s_tmsi) {
+  if (auto a = allocs_.find(s_tmsi); a != allocs_.end()) a->second.confirmed = true;
+}
+
+// 해제 요청 (14_ §3.2 — 12/03 이슈 #122, 사용자 결정): 해제 요청 뒤 AMF는 그 5G-GUTI 문맥을 지킬 의무가 없어(TS 24.501
+// §5.5.2.2.3) 같은 GUTI로 재등록하면 식별 요청이 정상으로 온다(21_ §5.1). 그래서 해제 요청을 받은 연결의 S-TMSI는 확정을 풀어
+// '이 망이 준 식별자' 근거에서 뺀다 — 받음 기록(칸·Accept 시각)은 남긴다. 48비트를 알면 그 값(연결의 마지막 값)만, Part1만 알면
+// 하위 39비트가 같은 칸 모두(allocated_part1과 같은 선형 탐색 — 해제 요청은 드물고 상한은 alloc_max). 칸을 지우지 않으므로 만료
+// 마감은 그대로 받음 기록을 지운다
+void StmsiHistory::forget(const UeState& s) {
+  if (s.s_tmsi) {
+    if (auto a = allocs_.find(*s.s_tmsi); a != allocs_.end()) a->second.confirmed = false;
+    return;
+  }
+  if (!s.s_tmsi_part1) return;
+  for (auto& [v, a] : allocs_)
+    if ((v & kStmsiPart1Mask) == *s.s_tmsi_part1) a.confirmed = false;
+}
+
 // 표 몫 마감 (14_ §3.2·§6.1 표):
 //  - tomb: 연결 레코드 보관이 끝났다 — 그 레코드가 아직 있고 같은 것(닫힌 시각)이면 지운다
-//  - alloc: 할당 기억 보관이 끝났다 — 그 S-TMSI의 마지막 할당이 이 마감의 할당과 같으면 지운다(다시 할당됐으면 그 마감이 지운다)
+//  - alloc: 할당 기억 보관이 끝났다 — 그 S-TMSI의 마지막 할당이 이 마감의 할당과 같으면 받음·확정을 함께 지운다(다시 할당됐으면
+//    그 마감이 지운다)
 bool StmsiHistory::on_deadline(const Deadline& d) {
   if (d.tag == kTombTag) {
     auto r = record_of_.find({d.key, d.uid});
@@ -162,16 +187,23 @@ std::vector<const ConnRecord*> StmsiHistory::history_part1(uint64_t part1, int64
   return select(hist_part1_, part1, since);
 }
 
+// 룰이 읽는 할당 (14_ §3.2 — 12/03): 확정된 칸만, 받은 시각(Accept)을 낸다
 std::optional<int64_t> StmsiHistory::allocated(uint64_t s_tmsi) const {
   auto it = allocs_.find(s_tmsi);
-  return it == allocs_.end() ? std::nullopt : std::optional<int64_t>(it->second.t);
+  return it == allocs_.end() || !it->second.confirmed ? std::nullopt : std::optional<int64_t>(it->second.t);
 }
 
 std::optional<int64_t> StmsiHistory::allocated_part1(uint64_t part1) const {
   std::optional<int64_t> t;
   for (const auto& [s, a] : allocs_)
-    if ((s & kStmsiPart1Mask) == part1 && (!t || a.t > *t)) t = a.t;
+    if (a.confirmed && (s & kStmsiPart1Mask) == part1 && (!t || a.t > *t)) t = a.t;
   return t;
+}
+
+// 받음 기록 (14_ §3.2 — 12/03): 확정과 상관없이 Accept 시각. 판정에는 쓰지 않는다
+std::optional<int64_t> StmsiHistory::accepted(uint64_t s_tmsi) const {
+  auto it = allocs_.find(s_tmsi);
+  return it == allocs_.end() ? std::nullopt : std::optional<int64_t>(it->second.t);
 }
 
 }  // namespace detect
